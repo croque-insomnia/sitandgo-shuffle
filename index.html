@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Sit&Go 卓組みツール</title>
+<meta name="description" content="ポーカーのSit&Go大会向けの卓組みツール。ダイス結果の表を貼り付けると、最大5-Maxで卓を自動で振り分け、各卓の上位2人を勝ち抜けとして次ラウンドの卓組みまで進められる。トーナメント運営用のシーディング・テーブル分けツール。">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
 :root{--bg:#f7f6f2;--fg:#1f1f1c;--mut:#6b6a63;--card:#fff;--bd:#d9d7cf;--ac:#2a6f4e;--acfg:#fff;--hl:#e3f1e9;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -37,4 +38,252 @@ pre{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:
 <p class="sub">ダイス結果の表を貼り付け → 卓を自動で振り分け → 各卓の勝ち抜け者を選んで次ラウンドへ。</p>
 
 <div id="reg"><h2>参加登録</h2>
-<div class="row"><input type="text" id="nm" maxlength="30" placeholder="表示名（メンション名）"><input type="number" id="dv" min="0"
+<div class="row"><input type="text" id="nm" maxlength="30" placeholder="表示名（メンション名）"><input type="number" id="dv" min="0" placeholder="ダイス値(任意)" style="width:110px"><button id="join" style="display:none">参加登録</button><button class="sec" id="addm">1人ずつ追加（運営）</button></div>
+<div id="plist"></div>
+<div class="row"><button id="draw">登録者で抽選して卓組み</button></div>
+<div id="rmsg" class="msg"></div></div>
+<div id="admin"><p class="sub">手入力・貼り付け・CSV読み込みで卓組みする場合はこちら（運営用）</p>
+<div class="row"><label>CSVファイルを読み込む <input type="file" id="csvf" accept=".csv,.txt,text/csv"></label></div>
+<textarea id="src" spellcheck="false">順位	名前	初回	最大	最小	合計	回数	当たり	出目（振った順）
+1	タラパカチ	88	88	88	88	1	0	88
+2	めいぷる	85	85	85	85	1	0	85
+3	おけ	82	82	82	82	1	0	82
+4	サタラノニア	63	63	63	63	1	0	63
+5	瑠花	55	55	55	55	1	0	55
+6	Sky	50	50	50	50	1	0	50
+7	あるけみすと1号	16	16	16	16	1	0	16
+8	鈴の音	12	12	12	12	1	0	12</textarea>
+
+<div class="row">
+<label>最大人数/卓 <input type="number" id="max" value="5" min="2" max="9"></label>
+<label>勝ち抜け/卓 <input type="number" id="adv" value="2" min="1" max="8"></label>
+<label>振り分け方
+<select id="mode">
+<option value="snake">シード（ヘビ順：強さを均等に）</option>
+<option value="random">完全ランダム</option>
+<option value="seq">順位順に詰める</option>
+</select></label>
+<label><input type="checkbox" id="shuf" checked> 席順をシャッフル</label>
+</div>
+<div class="row"><button id="go">卓組みを作成</button><button class="sec" id="copy">結果をコピー</button></div>
+<div id="err" class="msg err"></div></div>
+<div id="out"></div>
+</main>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var rounds=[],RO=false,dbc=null,entries=[],myId=null,loaded=false;
+function save(){loaded=true;if(!dbc||RO)return;dbc.doc("tourney/state").set({json:JSON.stringify(rounds),t:Date.now()}).catch(function(){})}
+function splitRow(l){
+  var c=l.indexOf("\t")>=0?l.split("\t"):(/[,，]/.test(l)?l.split(/[,，]/):l.trim().split(/\s{2,}|\s+/));
+  return c.map(function(x){return x.trim().replace(/^"(.*)"$/,"$1")});
+}
+function parse(t){
+  t=t.replace(/^\uFEFF/,"");
+  var lines=t.split(/\r?\n/).filter(function(l){return l.trim()});
+  if(lines.length){
+    var hd=splitRow(lines[0]),ni=hd.indexOf("名前"),ti=hd.indexOf("合計");
+    if(ni>=0&&ti>=0&&hd.indexOf("順位")<0){
+      var seen={},res=[];
+      lines.slice(1).forEach(function(l){
+        var c=splitRow(l),nm=(c[ni]||"").trim(),v=parseFloat(c[ti]);
+        if(!nm||isNaN(v)||seen[nm])return;
+        seen[nm]=1;res.push({name:nm,dice:String(v),v:v});
+      });
+      res.sort(function(a,b){return b.v-a.v});
+      res.forEach(function(p,i){p.rank=i+1});
+      return res;
+    }
+  }
+  return parseRank(t);
+}
+function parseRank(t){
+  var res=[];
+  t.split(/\r?\n/).forEach(function(l){
+    if(!l.trim())return;
+    var c=l.indexOf("\t")>=0?l.split("\t"):(/[,，]/.test(l)?l.split(/[,，]/):l.trim().split(/\s{2,}|\s+/));
+    var r=parseInt(c[0],10);
+    if(isNaN(r)||c.length<2)return;
+    res.push({rank:r,name:c[1].trim(),dice:c[2]!==undefined?c[2].trim():""});
+  });
+  res.sort(function(a,b){return a.rank-b.rank});
+  return res;
+}
+function shuffle(a){a=a.slice();for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t}return a}
+function seat(players,max,mode,shuf){
+  var n=players.length,k=Math.ceil(n/max),tabs=[];
+  for(var i=0;i<k;i++)tabs.push([]);
+  if(mode==="seq"){
+    var base=Math.floor(n/k),ex=n%k,idx=0;
+    for(var t=0;t<k;t++){var sz=base+(t<ex?1:0);for(var s=0;s<sz;s++)tabs[t].push(players[idx++])}
+  }else{
+    var list=mode==="random"?shuffle(players):players;
+    list.forEach(function(p,i){
+      var row=Math.floor(i/k),pos=i%k;
+      var t=(mode==="snake"&&row%2===1)?k-1-pos:pos;
+      tabs[t].push(p);
+    });
+  }
+  if(shuf)tabs=tabs.map(shuffle);
+  return tabs;
+}
+function copyText(t,btn){
+  var ta=document.createElement("textarea");ta.value=t;ta.style.position="fixed";ta.style.opacity="0";
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand("copy")}catch(e){}
+  document.body.removeChild(ta);
+  if(btn){var o=btn.textContent;btn.textContent="コピーしました";setTimeout(function(){btn.textContent=o},1200)}
+}
+function rankText(){
+  var L=rounds.length,F=rounds[L-1],lines=[];
+  for(var i=0;i<F.order.length;i++)lines.push((i+1)+"位 "+F.order[i]);
+  var left=[];F.tabs[0].forEach(function(p){if(F.order.indexOf(p.name)<0)left.push(p.name)});
+  if(left.length)lines.push("（未確定）"+left.join(" / "));
+  for(var r=L-2;r>=0;r--){
+    var R=rounds[r],rk=rounds[r+1].count+1,gone=[];
+    R.tabs.forEach(function(t){t.forEach(function(p){if(!R.adv[p.name])gone.push(p.name)})});
+    if(gone.length)lines.push(rk+"位"+(gone.length>1?"タイ":"")+" "+gone.join(" / "));
+  }
+  return lines.join("\n");
+}
+function render(){
+  var out=$("out");out.innerHTML="";
+  rounds.forEach(function(R,ri){
+    var d=document.createElement("div");d.className="round";
+    var fin=R.tabs.length===1;
+    var h=document.createElement("h2");
+    h.textContent=(fin?"決勝":"ラウンド"+(ri+1))+"（"+R.count+"人 / "+R.tabs.length+"卓）";
+    d.appendChild(h);
+    var g=document.createElement("div");g.className="grid";
+    R.tabs.forEach(function(tb,ti){
+      var c=document.createElement("div");c.className="tbl";
+      var hh=document.createElement("h3");
+      hh.textContent="卓 "+String.fromCharCode(65+ti)+"（"+tb.length+"人）";
+      c.appendChild(hh);
+      tb.forEach(function(p,si){
+        var e=document.createElement("div");e.className="p"+(R.adv[p.name]?" on":"");
+        var s=document.createElement("span");s.className="s";var oi=fin?R.order.indexOf(p.name):-1;s.textContent=oi>=0?(oi+1)+"位":"席"+(si+1);if(oi>=0)e.className="p on";
+        var n=document.createElement("span");n.className="n";n.textContent=p.name;
+        var x=document.createElement("span");x.className="d";x.textContent="#"+p.rank+(p.dice!==""?" / "+p.dice:"");
+        e.appendChild(s);e.appendChild(n);e.appendChild(x);
+        if(!RO&&!fin&&ri===rounds.length-1){e.onclick=function(){R.adv[p.name]=!R.adv[p.name];render();save()}}
+        else if(!RO&&fin){e.onclick=function(){var k=R.order.indexOf(p.name);if(k>=0)R.order.splice(k,1);else R.order.push(p.name);render();save()}}
+        c.appendChild(e);
+      });
+      var mr=document.createElement("div");mr.className="men";
+      var mt=document.createElement("span");mt.textContent=tb.map(function(p){return "@"+p.name}).join(" ");
+      var mb=document.createElement("button");mb.className="sec";mb.textContent="コピー";
+      mb.onclick=function(){copyText(mt.textContent,mb)};
+      mr.appendChild(mt);mr.appendChild(mb);c.appendChild(mr);
+      g.appendChild(c);
+    });
+    d.appendChild(g);
+    if(fin){
+      var bx=document.createElement("div");bx.className="rank";
+      var hn=document.createElement("div");hn.className="msg";hn.textContent="決勝卓の順位は、1位から順にプレイヤーをタップして入力（もう一度タップで取り消し）";
+      var txt=rankText();
+      var pr=document.createElement("pre");pr.textContent=txt;
+      var rb=document.createElement("button");rb.textContent="最終順位をコピー";rb.onclick=function(){copyText(txt,rb)};
+      bx.appendChild(hn);bx.appendChild(pr);bx.appendChild(rb);d.appendChild(bx);
+    }
+    if(!RO&&!fin&&ri===rounds.length-1){
+      var A=parseInt($("adv").value,10)||2;
+      var need=R.tabs.reduce(function(a,t){return a+Math.min(A,t.length)},0);
+      var cur=Object.keys(R.adv).filter(function(k){return R.adv[k]}).length;
+      var m=document.createElement("div");m.className="msg";
+      m.textContent="勝ち抜け者をタップで選択（選択中 "+cur+" / 想定 "+need+"人）";
+      d.appendChild(m);
+      var b=document.createElement("button");b.textContent="次ラウンドの卓組みへ";b.style.marginTop="8px";
+      b.onclick=function(){
+        var keep=[];R.tabs.forEach(function(t){t.forEach(function(p){if(R.adv[p.name])keep.push(p)})});
+        keep.sort(function(a,b){return a.rank-b.rank});
+        if(keep.length<2){$("err").textContent="勝ち抜け者を2人以上選んでください。";return}
+        $("err").textContent="";
+        addRound(keep);
+      };
+      d.appendChild(b);
+    }
+    out.appendChild(d);
+  });
+}
+function addRound(players){
+  var max=Math.max(2,parseInt($("max").value,10)||5);
+  rounds.push({count:players.length,tabs:seat(players,max,$("mode").value,$("shuf").checked),adv:{},order:[]});
+  render();save();
+}
+$("csvf").onchange=function(){
+  var f=this.files&&this.files[0];if(!f)return;
+  var rd=new FileReader();
+  rd.onload=function(){
+    var t=String(rd.result);
+    if(t.indexOf("\uFFFD")>=0){var r2=new FileReader();r2.onload=function(){$("src").value=String(r2.result);$("go").onclick()};r2.readAsText(f,"shift_jis");return}
+    $("src").value=t;$("go").onclick();
+  };
+  rd.readAsText(f,"utf-8");
+  this.value="";
+};
+$("go").onclick=function(){
+  var p=parse($("src").value);
+  if(p.length<2){$("err").textContent="2人以上の参加者を読み取れませんでした。表の貼り付け内容を確認してください。";return}
+  var names={};for(var i=0;i<p.length;i++){if(names[p[i].name]){$("err").textContent="名前が重複しています："+p[i].name;return}names[p[i].name]=1}
+  $("err").textContent="";rounds=[];addRound(p);
+};
+$("copy").onclick=function(){
+  var t=rounds.map(function(R,ri){
+    return (R.tabs.length===1?"【決勝】":"【ラウンド"+(ri+1)+"】")+"\n"+R.tabs.map(function(tb,ti){
+      return "卓"+String.fromCharCode(65+ti)+": "+tb.map(function(p){return p.name}).join(" / ");
+    }).join("\n");
+  }).join("\n\n");
+  var ta=document.createElement("textarea");ta.value=t;ta.style.position="fixed";ta.style.opacity="0";
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand("copy");$("err").textContent="";}catch(e){}
+  document.body.removeChild(ta);
+  var pre=document.getElementById("pre");if(!pre){pre=document.createElement("pre");pre.id="pre";$("out").parentNode.appendChild(pre)}
+  pre.textContent=t;
+};
+function renderEntries(){
+  var L=$("plist");L.innerHTML="";
+  entries.sort(function(a,b){return (a.ts||0)-(b.ts||0)});
+  var h=document.createElement("div");h.className="msg";h.textContent="登録済み "+entries.length+"人";L.appendChild(h);
+  entries.forEach(function(en){
+    var r=document.createElement("span");r.className="chip";r.textContent=en.name+(en.dice!=null&&en.dice!==""?" ("+en.dice+")":"");
+    if(!RO||en.id===myId){var x=document.createElement("button");x.className="sec x";x.textContent="×";
+      x.onclick=function(){if(!dbc){entries=entries.filter(function(z){return z.id!==en.id});renderEntries();return}dbc.doc("entries/"+en.id).delete().catch(function(){$("rmsg").textContent="取り消せませんでした"})};r.appendChild(x)}
+    L.appendChild(r);
+  });
+}
+$("join").onclick=function(){
+  var n=$("nm").value.trim();if(!n||!dbc)return;
+  var ref=myId?dbc.doc("entries/"+myId):dbc.collection("entries").doc();
+  ref.set({name:n,ts:Date.now()}).then(function(){$("rmsg").textContent="登録しました"}).catch(function(){$("rmsg").textContent="登録できませんでした（編集・投稿の権限が必要です）"});
+};
+function localMode(){
+  $("reg").style.display="";$("addm").style.display="";$("draw").style.display="";$("join").style.display="none";renderEntries();
+}
+$("addm").onclick=function(){
+  var n=$("nm").value.trim();if(!n)return;
+  var dvs=$("dv").value.trim(),dv=dvs===""?null:Number(dvs);
+  var done=function(){$("nm").value="";$("dv").value="";$("nm").focus();$("rmsg").textContent=""};
+  if(!dbc){entries.push({id:"l"+Date.now()+Math.random(),name:n,ts:Date.now(),dice:dv});renderEntries();done();return}
+  dbc.collection("entries").add({name:n,ts:Date.now(),dice:dv}).then(done).catch(function(){$("rmsg").textContent="追加できませんでした"});
+};
+$("nm").onkeydown=function(e){if(e.key==="Enter"&&!e.isComposing){(RO?$("join"):$("addm")).click()}};
+$("draw").onclick=function(){
+  if(entries.length<2){$("rmsg").textContent="2人以上の登録が必要です";return}
+  $("rmsg").textContent="";
+  var pool=[];for(var i=1;i<=Math.max(100,entries.length);i++)pool.push(i);
+  pool=shuffle(pool);
+  var seen={};
+  var ps=entries.map(function(en,i){
+    var nm=en.name;seen[nm]=(seen[nm]||0)+1;if(seen[nm]>1)nm+="("+seen[nm]+")";
+    return{name:nm,dice:(en.dice!=null&&en.dice!=="")?Number(en.dice):pool[i]};
+  });
+  ps.sort(function(a,b){return b.dice-a.dice});
+  ps.forEach(function(p,i){p.rank=i+1;p.dice=String(p.dice)});
+  rounds=[];addRound(ps);
+};
+renderEntries();
+})();
+</script>
+</body>
+</html>
